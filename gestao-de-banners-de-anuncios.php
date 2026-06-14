@@ -1,7 +1,8 @@
+<?php
 /**
  * Plugin Name: Gerenciador de Banners Publicitários Pro
  * Description: Sistema completo de banners com sliders responsivos, setas de navegação, pause on hover, agendamento de datas, anúncios institucionais, métricas, exclusão de vagas e relatórios PNG.
- * Version: 2.4
+ * Version: 2.5
  * Author: Developer Pro
  */
 
@@ -66,6 +67,15 @@ function wp_banner_manager_get_data() {
             $needs_save = true;
         }
 
+        // Re-indexa o array de banners para garantir chaves sequenciais 0,1,2
+        $data[$key]['banners'] = array_values($data[$key]['banners']);
+
+        // Remove banners extras (mantém apenas 3)
+        if ( count($data[$key]['banners']) > 3 ) {
+            $data[$key]['banners'] = array_slice($data[$key]['banners'], 0, 3);
+            $needs_save = true;
+        }
+
         // Garante 3 banners com todos os campos obrigatórios
         for ($i = 0; $i < 3; $i++) {
             if ( ! isset($data[$key]['banners'][$i]) || ! is_array($data[$key]['banners'][$i]) ) {
@@ -117,16 +127,22 @@ function wp_banner_manager_admin_actions() {
             for ($i = 0; $i < 3; $i++) {
                 $field_prefix = "banner_{$key}_{$i}_";
 
+                // Verifica se os campos do formulário foram enviados para esta posição/vaga
+                $has_fields = isset($_POST[$field_prefix . 'client_name']);
+                if ( ! $has_fields ) {
+                    continue;
+                }
+
                 // PRESERVA views e clicks que já existem (NUNCA sobrescrever com zero)
                 $existing_views  = isset($data[$key]['banners'][$i]['views'])  ? intval($data[$key]['banners'][$i]['views'])  : 0;
                 $existing_clicks = isset($data[$key]['banners'][$i]['clicks']) ? intval($data[$key]['banners'][$i]['clicks']) : 0;
 
-                $data[$key]['banners'][$i]['active']          = isset($_POST[$field_prefix . 'active']) ? 1 : 0;
-                $data[$key]['banners'][$i]['client_name']     = sanitize_text_field($_POST[$field_prefix . 'client_name']);
-                $data[$key]['banners'][$i]['image_url']       = esc_url_raw($_POST[$field_prefix . 'image_url']);
-                $data[$key]['banners'][$i]['link']            = esc_url_raw($_POST[$field_prefix . 'link']);
-                $data[$key]['banners'][$i]['start_date']      = sanitize_text_field($_POST[$field_prefix . 'start_date']);
-                $data[$key]['banners'][$i]['end_date']        = sanitize_text_field($_POST[$field_prefix . 'end_date']);
+                $data[$key]['banners'][$i]['active']           = isset($_POST[$field_prefix . 'active']) ? 1 : 0;
+                $data[$key]['banners'][$i]['client_name']      = sanitize_text_field( wp_unslash( $_POST[$field_prefix . 'client_name'] ?? '' ) );
+                $data[$key]['banners'][$i]['image_url']        = esc_url_raw( $_POST[$field_prefix . 'image_url'] ?? '' );
+                $data[$key]['banners'][$i]['link']             = esc_url_raw( $_POST[$field_prefix . 'link'] ?? '' );
+                $data[$key]['banners'][$i]['start_date']       = sanitize_text_field( $_POST[$field_prefix . 'start_date'] ?? '' );
+                $data[$key]['banners'][$i]['end_date']         = sanitize_text_field( $_POST[$field_prefix . 'end_date'] ?? '' );
                 $data[$key]['banners'][$i]['is_institutional'] = isset($_POST[$field_prefix . 'is_institutional']) ? 1 : 0;
 
                 // Restaura métricas
@@ -135,8 +151,9 @@ function wp_banner_manager_admin_actions() {
             }
         }
 
+        wp_cache_delete('wp_banner_manager_ads', 'options');
         update_option('wp_banner_manager_ads', $data);
-        wp_redirect(admin_url('admin.php?page=wp-banner-manager&settings-updated=true'));
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&settings-updated=true'));
         exit;
     }
 
@@ -146,16 +163,18 @@ function wp_banner_manager_admin_actions() {
     if ( isset($_GET['wp_banner_reset_stats']) && check_admin_referer('wp_banner_reset_action', 'wp_banner_reset_nonce') ) {
         if ( ! current_user_can('manage_options') ) return;
         
-        $position = sanitize_text_field($_GET['position']);
-        $index = intval($_GET['index']);
+        $position = sanitize_text_field($_GET['position'] ?? '');
+        $index = intval($_GET['index'] ?? 0);
+        $positions = wp_banner_manager_get_positions();
         $data = wp_banner_manager_get_data();
 
-        if ( isset($data[$position]['banners'][$index]) ) {
+        if ( isset($positions[$position]) && isset($data[$position]['banners'][$index]) ) {
             $data[$position]['banners'][$index]['views'] = 0;
             $data[$position]['banners'][$index]['clicks'] = 0;
+            wp_cache_delete('wp_banner_manager_ads', 'options');
             update_option('wp_banner_manager_ads', $data);
         }
-        wp_redirect(admin_url('admin.php?page=wp-banner-manager&stats-reset=true'));
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&stats-reset=true'));
         exit;
     }
 
@@ -165,15 +184,17 @@ function wp_banner_manager_admin_actions() {
     if ( isset($_GET['wp_banner_delete_ad']) && check_admin_referer('wp_banner_delete_action', 'wp_banner_delete_nonce') ) {
         if ( ! current_user_can('manage_options') ) return;
 
-        $position = sanitize_text_field($_GET['position']);
-        $index = intval($_GET['index']);
+        $position = sanitize_text_field($_GET['position'] ?? '');
+        $index = intval($_GET['index'] ?? 0);
+        $positions = wp_banner_manager_get_positions();
         $data = wp_banner_manager_get_data();
 
-        if ( isset($data[$position]['banners'][$index]) ) {
+        if ( isset($positions[$position]) && isset($data[$position]['banners'][$index]) ) {
             $data[$position]['banners'][$index] = wp_banner_manager_default_banner();
+            wp_cache_delete('wp_banner_manager_ads', 'options');
             update_option('wp_banner_manager_ads', $data);
         }
-        wp_redirect(admin_url('admin.php?page=wp-banner-manager&ad-deleted=true'));
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&ad-deleted=true'));
         exit;
     }
 }
@@ -187,12 +208,20 @@ function wp_banner_manager_click_tracker() {
         $click_param = sanitize_text_field($_GET['wp_banner_click']);
         $parts = explode('||', $click_param);
         if ( count($parts) === 2 ) {
-            $position = $parts[0];
+            $position = sanitize_text_field($parts[0]);
             $index = intval($parts[1]);
+            $positions = wp_banner_manager_get_positions();
+
+            if ( ! isset($positions[$position]) || $index < 0 || $index > 2 ) {
+                wp_redirect(home_url());
+                exit;
+            }
+
             $data = wp_banner_manager_get_data();
 
             if ( isset($data[$position]['banners'][$index]) ) {
                 $data[$position]['banners'][$index]['clicks']++;
+                wp_cache_delete('wp_banner_manager_ads', 'options');
                 update_option('wp_banner_manager_ads', $data);
                 $target_url = $data[$position]['banners'][$index]['link'];
                 if ( ! empty($target_url) ) {
@@ -216,11 +245,12 @@ function wp_banner_manager_download_report_handler() {
             wp_die('Acesso negado.');
         }
 
-        $position = sanitize_text_field($_GET['position']);
-        $index = intval($_GET['index']);
+        $position = sanitize_text_field($_GET['position'] ?? '');
+        $index = intval($_GET['index'] ?? 0);
+        $positions = wp_banner_manager_get_positions();
         $data = wp_banner_manager_get_data();
 
-        if ( ! isset($data[$position]['banners'][$index]) ) {
+        if ( ! isset($positions[$position]) || ! isset($data[$position]['banners'][$index]) ) {
             wp_die('Anúncio não encontrado.');
         }
 
@@ -846,11 +876,15 @@ function wp_banner_manager_shortcode($atts) {
     $position = sanitize_text_field($atts['posicao']);
     if ( empty($position) ) return '';
 
+    $positions = wp_banner_manager_get_positions();
+    if ( ! isset($positions[$position]) ) return '';
+
+    wp_cache_delete('wp_banner_manager_ads', 'options');
     $data = wp_banner_manager_get_data();
     if ( ! isset($data[$position]) ) return '';
 
-    $width = $data[$position]['width'];
-    $height = $data[$position]['height'];
+    $width  = intval($data[$position]['width']);
+    $height = intval($data[$position]['height']);
     $all_banners = $data[$position]['banners'];
 
     $active_banners = [];
@@ -917,6 +951,7 @@ function wp_banner_manager_shortcode($atts) {
         $data_updated = true;
     }
     if ($data_updated) {
+        wp_cache_delete('wp_banner_manager_ads', 'options');
         update_option('wp_banner_manager_ads', $data);
     }
 
