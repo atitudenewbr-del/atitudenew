@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Gerenciador de Banners Publicitários Pro
  * Description: Sistema completo de banners com sliders responsivos, setas de navegação, pause on hover, agendamento de datas, anúncios institucionais, métricas, exclusão de vagas e relatórios PNG.
- * Version: 2.5
+ * Version: 2.6
  * Author: Developer Pro
  */
 
@@ -955,10 +955,10 @@ function wp_banner_manager_shortcode($atts) {
         update_option('wp_banner_manager_ads', $data);
     }
 
-    $assets = wp_banner_manager_get_frontend_assets();
+    wp_banner_manager_enqueue_slider_assets();
 
     $slider_id = 'wp-bm-slider-' . esc_attr($position) . '-' . rand(100, 999);
-    $output = $assets;
+    $output = '';
     
     $output .= '<div id="' . $slider_id . '" class="wp-banner-slider-container" style="max-width:' . esc_attr($width) . 'px; aspect-ratio:' . esc_attr($width) . '/' . esc_attr($height) . ';">';
     $output .= '<div class="wp-banner-slider-wrapper">';
@@ -985,16 +985,12 @@ function wp_banner_manager_shortcode($atts) {
 }
 
 // ============================================================
-// 11. Assets embutidos (CSS + JS do slider)
+// 11. Assets do slider (CSS via wp_enqueue, JS via wp_footer)
 // ============================================================
-function wp_banner_manager_get_frontend_assets() {
-    static $assets_printed = false;
-    if ( $assets_printed ) return '';
-    $assets_printed = true;
-
-    ob_start();
-    ?>
-    <style>
+add_action('wp_enqueue_scripts', 'wp_banner_manager_register_assets');
+function wp_banner_manager_register_assets() {
+    wp_register_style('wp-banner-manager-slider', false, [], '2.6');
+    wp_add_inline_style('wp-banner-manager-slider', '
         .wp-banner-slider-container {
             position: relative;
             overflow: hidden;
@@ -1055,77 +1051,106 @@ function wp_banner_manager_get_frontend_assets() {
         .wp-banner-next {
             right: 10px;
         }
-    </style>
+    ');
+}
+
+function wp_banner_manager_enqueue_slider_assets() {
+    wp_enqueue_style('wp-banner-manager-slider');
+    if ( ! has_action('wp_footer', 'wp_banner_manager_print_slider_js') ) {
+        add_action('wp_footer', 'wp_banner_manager_print_slider_js');
+    }
+}
+
+function wp_banner_manager_print_slider_js() {
+    ?>
     <script>
-        document.addEventListener("DOMContentLoaded", function() {
-            const sliders = document.querySelectorAll('.wp-banner-slider-container');
-            sliders.forEach(slider => {
-                const wrapper = slider.querySelector('.wp-banner-slider-wrapper');
-                const slides = slider.querySelectorAll('.wp-banner-slide');
-                if (slides.length <= 1) return;
-                
-                const prevBtn = document.createElement('button');
-                prevBtn.className = 'wp-banner-arrow wp-banner-prev';
-                prevBtn.innerHTML = '&#10094;';
-                prevBtn.type = 'button';
+    (function() {
+        function wpBannerSliderInit() {
+            var sliders = document.querySelectorAll('.wp-banner-slider-container');
+            for (var s = 0; s < sliders.length; s++) {
+                (function(slider) {
+                    if (slider.dataset.wpBannerInit) return;
+                    slider.dataset.wpBannerInit = '1';
 
-                const nextBtn = document.createElement('button');
-                nextBtn.className = 'wp-banner-arrow wp-banner-next';
-                nextBtn.innerHTML = '&#10095;';
-                nextBtn.type = 'button';
+                    var wrapper = slider.querySelector('.wp-banner-slider-wrapper');
+                    var slides = slider.querySelectorAll('.wp-banner-slide');
+                    if (slides.length <= 1) return;
 
-                slider.appendChild(prevBtn);
-                slider.appendChild(nextBtn);
+                    var prevBtn = document.createElement('button');
+                    prevBtn.className = 'wp-banner-arrow wp-banner-prev';
+                    prevBtn.innerHTML = '&#10094;';
+                    prevBtn.type = 'button';
 
-                let currentIndex = 0;
-                let slideInterval = null;
-                const intervalTime = 5000;
+                    var nextBtn = document.createElement('button');
+                    nextBtn.className = 'wp-banner-arrow wp-banner-next';
+                    nextBtn.innerHTML = '&#10095;';
+                    nextBtn.type = 'button';
 
-                function showSlide(index) {
-                    if (index >= slides.length) {
-                        currentIndex = 0;
-                    } else if (index < 0) {
-                        currentIndex = slides.length - 1;
-                    } else {
-                        currentIndex = index;
+                    slider.appendChild(prevBtn);
+                    slider.appendChild(nextBtn);
+
+                    var currentIndex = 0;
+                    var slideInterval = null;
+                    var intervalTime = 5000;
+
+                    function showSlide(index) {
+                        if (index >= slides.length) {
+                            currentIndex = 0;
+                        } else if (index < 0) {
+                            currentIndex = slides.length - 1;
+                        } else {
+                            currentIndex = index;
+                        }
+                        wrapper.style.transform = 'translateX(-' + (currentIndex * 100) + '%)';
                     }
-                    wrapper.style.transform = `translateX(-${currentIndex * 100}%)`;
-                }
 
-                function startTimer() {
-                    if (!slideInterval) {
-                        slideInterval = setInterval(() => {
-                            showSlide(currentIndex + 1);
-                        }, intervalTime);
+                    function startTimer() {
+                        if (!slideInterval) {
+                            slideInterval = setInterval(function() {
+                                showSlide(currentIndex + 1);
+                            }, intervalTime);
+                        }
                     }
-                }
 
-                function stopTimer() {
-                    if (slideInterval) {
-                        clearInterval(slideInterval);
-                        slideInterval = null;
+                    function stopTimer() {
+                        if (slideInterval) {
+                            clearInterval(slideInterval);
+                            slideInterval = null;
+                        }
                     }
-                }
 
-                startTimer();
+                    startTimer();
 
-                slider.addEventListener('mouseenter', stopTimer);
-                slider.addEventListener('mouseleave', startTimer);
+                    slider.addEventListener('mouseenter', stopTimer);
+                    slider.addEventListener('mouseleave', startTimer);
 
-                prevBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    showSlide(currentIndex - 1);
-                });
+                    prevBtn.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        showSlide(currentIndex - 1);
+                    });
 
-                nextBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    showSlide(currentIndex + 1);
-                });
-            });
-        });
+                    nextBtn.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        showSlide(currentIndex + 1);
+                    });
+                })(sliders[s]);
+            }
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', wpBannerSliderInit);
+        } else {
+            wpBannerSliderInit();
+        }
+    })();
     </script>
     <?php
-    return ob_get_clean();
+}
+
+// Compatibilidade: função legada retorna vazio (assets agora via hooks)
+function wp_banner_manager_get_frontend_assets() {
+    wp_banner_manager_enqueue_slider_assets();
+    return '';
 }
