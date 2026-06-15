@@ -890,6 +890,220 @@ add_shortcode('cv_meus_anuncios', function() {
 });
 
 /* =====================================================
+   ADMIN PAINEL (SHORTCODE FRONTEND)
+===================================================== */
+add_shortcode('cv_admin_painel', function() {
+    if (!current_user_can('manage_options')) return '<div class="cv-checkout-wrapper"><div class="cv-alert cv-alert-error">Acesso restrito a administradores.</div></div>';
+    global $wpdb;
+    $tab = sanitize_text_field($_GET['cv_tab'] ?? 'planos');
+    $mensagem = '';
+
+    // --- SALVAR PLANOS ---
+    if (isset($_POST['cv_admin_salvar_planos']) && wp_verify_nonce($_POST['_cv_admin_nonce'], 'cv_admin_planos')) {
+        $planos = [
+            'plano_a'=>['nome'=>sanitize_text_field($_POST['a_nome']??'Essencial'),'duracao'=>sanitize_text_field($_POST['a_duracao']??'30 dias'),'preco'=>floatval($_POST['a_preco']??19.90),'valor'=>'R$ '.number_format(floatval($_POST['a_preco']??19.90),2,',','.'),'descricao'=>sanitize_textarea_field($_POST['a_descricao']??''),'beneficios'=>sanitize_textarea_field($_POST['a_beneficios']??'')],
+            'plano_b'=>['nome'=>sanitize_text_field($_POST['b_nome']??'Destaque'),'duracao'=>sanitize_text_field($_POST['b_duracao']??'60 dias'),'preco'=>floatval($_POST['b_preco']??49.90),'valor'=>'R$ '.number_format(floatval($_POST['b_preco']??49.90),2,',','.'),'descricao'=>sanitize_textarea_field($_POST['b_descricao']??''),'beneficios'=>sanitize_textarea_field($_POST['b_beneficios']??'')],
+            'plano_c'=>['nome'=>sanitize_text_field($_POST['c_nome']??'Premium'),'duracao'=>sanitize_text_field($_POST['c_duracao']??'90 dias'),'preco'=>floatval($_POST['c_preco']??89.90),'valor'=>'R$ '.number_format(floatval($_POST['c_preco']??89.90),2,',','.'),'descricao'=>sanitize_textarea_field($_POST['c_descricao']??''),'beneficios'=>sanitize_textarea_field($_POST['c_beneficios']??'')],
+        ];
+        update_option('cv_planos', $planos);
+        $mensagem = '<div class="cv-admin-msg cv-admin-msg-success">Planos atualizados com sucesso!</div>';
+        $tab = 'planos';
+    }
+
+    // --- SALVAR SELOS ---
+    if (isset($_POST['cv_admin_salvar_selos']) && wp_verify_nonce($_POST['_cv_admin_nonce_selos'], 'cv_admin_selos')) {
+        $selos = [];
+        if (!empty($_POST['selo_id'])) {
+            foreach ($_POST['selo_id'] as $i => $selo_id) {
+                $selo_id = sanitize_key($selo_id);
+                if (empty($selo_id)) continue;
+                $selos[$selo_id] = [
+                    'nome'=>sanitize_text_field($_POST['selo_nome'][$i]??''),
+                    'duracao'=>sanitize_text_field($_POST['selo_duracao'][$i]??'30 dias'),
+                    'preco'=>floatval($_POST['selo_preco'][$i]??0),
+                    'tipo'=>sanitize_text_field($_POST['selo_tipo'][$i]??''),
+                    'descricao'=>sanitize_textarea_field($_POST['selo_descricao'][$i]??''),
+                    'beneficios'=>sanitize_textarea_field($_POST['selo_beneficios'][$i]??''),
+                ];
+            }
+        }
+        update_option('cv_selos', $selos);
+        $mensagem = '<div class="cv-admin-msg cv-admin-msg-success">Selos atualizados com sucesso!</div>';
+        $tab = 'selos';
+    }
+
+    // --- PUBLICAR ANÚNCIO MANUAL ---
+    if (isset($_POST['cv_admin_publicar_manual']) && wp_verify_nonce($_POST['_cv_admin_nonce_pub'], 'cv_admin_publicar')) {
+        $titulo_pub = sanitize_text_field($_POST['pub_titulo']??'');
+        $descricao_pub = sanitize_textarea_field($_POST['pub_descricao']??'');
+        $categoria_pub = sanitize_text_field($_POST['pub_categoria']??'');
+        $plano_pub = sanitize_text_field($_POST['pub_plano']??'plano_a');
+        $telefone_pub = sanitize_text_field($_POST['pub_telefone']??'');
+        $link_pub = sanitize_url($_POST['pub_link']??'');
+        $selos_pub = isset($_POST['pub_selos']) ? array_map('sanitize_text_field', (array)$_POST['pub_selos']) : [];
+
+        if (!empty($titulo_pub)) {
+            $protocolo_pub = cv_gerar_protocolo();
+            $post_id = wp_insert_post(['post_type'=>'classificado','post_title'=>$titulo_pub,'post_content'=>$descricao_pub,'post_status'=>'publish','post_author'=>get_current_user_id()]);
+            if ($post_id) {
+                update_post_meta($post_id, 'plano', $plano_pub);
+                update_post_meta($post_id, 'ramo', $categoria_pub);
+                update_post_meta($post_id, 'telefone', $telefone_pub);
+                update_post_meta($post_id, 'protocolo', $protocolo_pub);
+                if (!empty($link_pub) && $plano_pub !== 'plano_a') update_post_meta($post_id, 'link_externo', $link_pub);
+                foreach ($selos_pub as $sp) { if (in_array($sp, ['verificado','destaque_home','selo_premium','banner_patrocinado'])) update_post_meta($post_id, $sp, 'yes'); }
+                if (!empty($_FILES['pub_imagem']['name']) && $plano_pub !== 'plano_a') {
+                    require_once(ABSPATH.'wp-admin/includes/image.php');
+                    require_once(ABSPATH.'wp-admin/includes/file.php');
+                    require_once(ABSPATH.'wp-admin/includes/media.php');
+                    $att = media_handle_upload('pub_imagem', $post_id);
+                    if (!is_wp_error($att)) set_post_thumbnail($post_id, $att);
+                }
+                $wpdb->insert($wpdb->prefix.'cv_anuncios', [
+                    'cliente_id'=>0,'post_id'=>$post_id,'protocolo'=>$protocolo_pub,'titulo'=>$titulo_pub,
+                    'descricao'=>$descricao_pub,'categoria'=>$categoria_pub,'plano'=>$plano_pub,
+                    'selos'=>!empty($selos_pub)?wp_json_encode($selos_pub):null,
+                    'valor'=>0,'valor_selos'=>0,'valor_total'=>0,
+                    'payment_method'=>'MANUAL','status_pagamento'=>'PAGO','status_anuncio'=>'PUBLICADO','created_at'=>current_time('mysql'),'paid_at'=>current_time('mysql'),
+                ],['%d','%d','%s','%s','%s','%s','%s','%s','%f','%f','%f','%s','%s','%s','%s','%s']);
+                $mensagem = '<div class="cv-admin-msg cv-admin-msg-success">Anuncio publicado! Protocolo: <strong>'.$protocolo_pub.'</strong></div>';
+            }
+        } else {
+            $mensagem = '<div class="cv-admin-msg cv-admin-msg-error">Titulo obrigatorio.</div>';
+        }
+        $tab = 'publicar';
+    }
+
+    $planos = cv_get_planos(); $selos = cv_get_selos();
+    $page_url = get_permalink();
+    ob_start(); ?>
+    <div class="cv-admin-wrapper">
+    <div class="cv-admin-header">
+        <img src="https://assinante.atitudenew.com/wp-content/uploads/2026/01/logo-atitudenew-portal-3D.png" alt="AtitudeNew" class="cv-admin-logo">
+        <h1 class="cv-admin-title">Painel Administrativo</h1>
+        <p class="cv-admin-subtitle">Gerencie planos, selos e publicacoes</p>
+    </div>
+    <?php echo $mensagem; ?>
+    <div class="cv-admin-tabs">
+        <a href="<?php echo esc_url(add_query_arg('cv_tab','planos',$page_url)); ?>" class="cv-admin-tab <?php echo $tab==='planos'?'active':''; ?>">Planos</a>
+        <a href="<?php echo esc_url(add_query_arg('cv_tab','selos',$page_url)); ?>" class="cv-admin-tab <?php echo $tab==='selos'?'active':''; ?>">Selos</a>
+        <a href="<?php echo esc_url(add_query_arg('cv_tab','publicar',$page_url)); ?>" class="cv-admin-tab <?php echo $tab==='publicar'?'active':''; ?>">Publicar Anuncio</a>
+        <a href="<?php echo esc_url(add_query_arg('cv_tab','anuncios',$page_url)); ?>" class="cv-admin-tab <?php echo $tab==='anuncios'?'active':''; ?>">Todos Anuncios</a>
+    </div>
+
+    <?php if ($tab === 'planos'): ?>
+    <div class="cv-admin-section">
+        <h2 class="cv-admin-section-title">Gerenciar Planos</h2>
+        <form method="post">
+        <?php wp_nonce_field('cv_admin_planos', '_cv_admin_nonce'); ?>
+        <?php
+        $labels = ['a'=>'plano_a','b'=>'plano_b','c'=>'plano_c'];
+        foreach ($labels as $prefix=>$plano_id):
+            $p = $planos[$plano_id] ?? [];
+        ?>
+        <div class="cv-admin-card">
+            <h3 class="cv-admin-card-title"><?php echo esc_html($p['nome']??ucfirst($plano_id)); ?></h3>
+            <div class="cv-admin-form-grid">
+                <div class="cv-admin-field"><label>Nome</label><input type="text" name="<?php echo $prefix; ?>_nome" value="<?php echo esc_attr($p['nome']??''); ?>" class="cv-admin-input"></div>
+                <div class="cv-admin-field"><label>Duracao</label><input type="text" name="<?php echo $prefix; ?>_duracao" value="<?php echo esc_attr($p['duracao']??''); ?>" class="cv-admin-input" placeholder="30 dias"></div>
+                <div class="cv-admin-field"><label>Preco (R$)</label><input type="number" step="0.01" name="<?php echo $prefix; ?>_preco" value="<?php echo esc_attr($p['preco']??0); ?>" class="cv-admin-input"></div>
+            </div>
+            <div class="cv-admin-field"><label>Descricao</label><textarea name="<?php echo $prefix; ?>_descricao" rows="2" class="cv-admin-input cv-admin-textarea"><?php echo esc_textarea($p['descricao']??''); ?></textarea></div>
+            <div class="cv-admin-field"><label>Beneficios (um por linha)</label><textarea name="<?php echo $prefix; ?>_beneficios" rows="4" class="cv-admin-input cv-admin-textarea" placeholder="Beneficio 1&#10;Beneficio 2&#10;Beneficio 3"><?php echo esc_textarea($p['beneficios']??''); ?></textarea><small class="cv-admin-hint">Estes beneficios aparecem no checkout para o anunciante.</small></div>
+        </div>
+        <?php endforeach; ?>
+        <button type="submit" name="cv_admin_salvar_planos" class="cv-admin-btn cv-admin-btn-primary">Salvar Planos</button>
+        </form>
+    </div>
+
+    <?php elseif ($tab === 'selos'): ?>
+    <div class="cv-admin-section">
+        <h2 class="cv-admin-section-title">Gerenciar Selos / Adicionais</h2>
+        <form method="post">
+        <?php wp_nonce_field('cv_admin_selos', '_cv_admin_nonce_selos'); ?>
+        <div id="cv-admin-selos-list">
+        <?php foreach ($selos as $selo_id => $selo): ?>
+        <div class="cv-admin-card cv-admin-selo-item">
+            <div class="cv-admin-card-header"><h3 class="cv-admin-card-title"><?php echo esc_html($selo['nome']); ?></h3><button type="button" class="cv-admin-btn-remove" onclick="this.closest('.cv-admin-selo-item').remove()">Remover</button></div>
+            <div class="cv-admin-form-grid">
+                <div class="cv-admin-field"><label>ID</label><input type="text" name="selo_id[]" value="<?php echo esc_attr($selo_id); ?>" class="cv-admin-input" readonly></div>
+                <div class="cv-admin-field"><label>Nome</label><input type="text" name="selo_nome[]" value="<?php echo esc_attr($selo['nome']); ?>" class="cv-admin-input"></div>
+                <div class="cv-admin-field"><label>Duracao</label><input type="text" name="selo_duracao[]" value="<?php echo esc_attr($selo['duracao']); ?>" class="cv-admin-input"></div>
+                <div class="cv-admin-field"><label>Preco (R$)</label><input type="number" step="0.01" name="selo_preco[]" value="<?php echo esc_attr($selo['preco']); ?>" class="cv-admin-input"></div>
+                <div class="cv-admin-field"><label>Tipo</label><select name="selo_tipo[]" class="cv-admin-input"><option value="verificado" <?php selected($selo['tipo']??'','verificado'); ?>>Verificado</option><option value="destaque_home" <?php selected($selo['tipo']??'','destaque_home'); ?>>Destaque Home</option><option value="selo_premium" <?php selected($selo['tipo']??'','selo_premium'); ?>>Selo Premium</option><option value="banner_patrocinado" <?php selected($selo['tipo']??'','banner_patrocinado'); ?>>Banner Patrocinado</option></select></div>
+            </div>
+            <div class="cv-admin-field"><label>Descricao</label><textarea name="selo_descricao[]" rows="2" class="cv-admin-input cv-admin-textarea"><?php echo esc_textarea($selo['descricao']??''); ?></textarea></div>
+            <div class="cv-admin-field"><label>Beneficios (um por linha)</label><textarea name="selo_beneficios[]" rows="3" class="cv-admin-input cv-admin-textarea"><?php echo esc_textarea($selo['beneficios']??''); ?></textarea></div>
+        </div>
+        <?php endforeach; ?>
+        </div>
+        <button type="button" class="cv-admin-btn cv-admin-btn-secondary" onclick="cvAdminAddSelo()">+ Novo Selo</button>
+        <button type="submit" name="cv_admin_salvar_selos" class="cv-admin-btn cv-admin-btn-primary">Salvar Selos</button>
+        </form>
+    </div>
+
+    <?php elseif ($tab === 'publicar'): ?>
+    <div class="cv-admin-section">
+        <h2 class="cv-admin-section-title">Publicar Anuncio (Manual - Admin)</h2>
+        <p class="cv-admin-hint">Publicacao direta sem pagamento. Ilimitado para administradores.</p>
+        <form method="post" enctype="multipart/form-data">
+        <?php wp_nonce_field('cv_admin_publicar', '_cv_admin_nonce_pub'); ?>
+        <div class="cv-admin-card">
+            <div class="cv-admin-form-grid">
+                <div class="cv-admin-field cv-admin-field-full"><label>Titulo *</label><input type="text" name="pub_titulo" class="cv-admin-input" required></div>
+                <div class="cv-admin-field cv-admin-field-full"><label>Descricao</label><textarea name="pub_descricao" rows="4" class="cv-admin-input cv-admin-textarea"></textarea></div>
+                <div class="cv-admin-field"><label>Categoria</label><select name="pub_categoria" class="cv-admin-input"><?php foreach(cv_ramos() as $r): ?><option value="<?php echo esc_attr($r); ?>"><?php echo esc_html($r); ?></option><?php endforeach; ?></select></div>
+                <div class="cv-admin-field"><label>Plano</label><select name="pub_plano" class="cv-admin-input"><?php foreach($planos as $pid=>$pd): ?><option value="<?php echo esc_attr($pid); ?>"><?php echo esc_html($pd['nome']); ?> - R$ <?php echo number_format($pd['preco'],2,',','.'); ?></option><?php endforeach; ?></select></div>
+                <div class="cv-admin-field"><label>Telefone</label><input type="text" name="pub_telefone" class="cv-admin-input" placeholder="(00) 00000-0000"></div>
+                <div class="cv-admin-field"><label>Link Externo</label><input type="url" name="pub_link" class="cv-admin-input" placeholder="https://"></div>
+                <div class="cv-admin-field cv-admin-field-full"><label>Imagem</label><input type="file" name="pub_imagem" class="cv-admin-input" accept="image/*"></div>
+                <div class="cv-admin-field cv-admin-field-full"><label>Selos</label><div class="cv-admin-checkboxes"><?php foreach($selos as $sid=>$sd): ?><label class="cv-admin-checkbox-label"><input type="checkbox" name="pub_selos[]" value="<?php echo esc_attr($sd['tipo']); ?>"> <?php echo esc_html($sd['nome']); ?></label><?php endforeach; ?></div></div>
+            </div>
+        </div>
+        <button type="submit" name="cv_admin_publicar_manual" class="cv-admin-btn cv-admin-btn-primary">Publicar Anuncio</button>
+        </form>
+    </div>
+
+    <?php elseif ($tab === 'anuncios'): ?>
+    <div class="cv-admin-section">
+        <h2 class="cv-admin-section-title">Todos os Anuncios</h2>
+        <?php
+        $anuncios_all = $wpdb->get_results("SELECT a.*, c.nome as cliente_nome FROM {$wpdb->prefix}cv_anuncios a LEFT JOIN {$wpdb->prefix}cv_clientes c ON a.cliente_id=c.id ORDER BY a.created_at DESC LIMIT 100");
+        ?>
+        <?php if (empty($anuncios_all)): ?>
+        <p style="text-align:center;color:#666;padding:40px">Nenhum anuncio cadastrado.</p>
+        <?php else: ?>
+        <div class="cv-admin-table-wrap">
+        <table class="cv-admin-table">
+        <thead><tr><th>Protocolo</th><th>Titulo</th><th>Cliente</th><th>Plano</th><th>Valor</th><th>Pagamento</th><th>Status</th><th>Data</th></tr></thead>
+        <tbody>
+        <?php foreach ($anuncios_all as $a):
+            $cor = ['PAGO'=>'#10b981','PENDENTE'=>'#f59e0b','CANCELADO'=>'#ef4444'][$a->status_pagamento] ?? '#666';
+        ?>
+        <tr>
+            <td><code class="cv-admin-code"><?php echo esc_html($a->protocolo); ?></code></td>
+            <td><?php echo esc_html(mb_strimwidth($a->titulo,0,30,'...')); ?></td>
+            <td><?php echo esc_html($a->cliente_nome?:($a->payment_method==='MANUAL'?'Admin':'-')); ?></td>
+            <td><?php echo esc_html($planos[$a->plano]['nome']??$a->plano); ?></td>
+            <td>R$ <?php echo number_format($a->valor_total,2,',','.'); ?></td>
+            <td><?php echo esc_html($a->payment_method?:'-'); ?></td>
+            <td><span class="cv-admin-status" style="background:<?php echo $cor; ?>"><?php echo esc_html($a->status_pagamento); ?></span></td>
+            <td><?php echo date('d/m/Y', strtotime($a->created_at)); ?></td>
+        </tr>
+        <?php endforeach; ?>
+        </tbody></table></div>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+    </div>
+
+    <script>
+    function cvAdminAddSelo(){var id='selo_'+Date.now();var h='<div class="cv-admin-card cv-admin-selo-item"><div class="cv-admin-card-header"><h3 class="cv-admin-card-title">Novo Selo</h3><button type="button" class="cv-admin-btn-remove" onclick="this.closest(\'.cv-admin-selo-item\').remove()">Remover</button></div><div class="cv-admin-form-grid"><div class="cv-admin-field"><label>ID</label><input type="text" name="selo_id[]" value="'+id+'" class="cv-admin-input"></div><div class="cv-admin-field"><label>Nome</label><input type="text" name="selo_nome[]" class="cv-admin-input"></div><div class="cv-admin-field"><label>Duracao</label><input type="text" name="selo_duracao[]" value="30 dias" class="cv-admin-input"></div><div class="cv-admin-field"><label>Preco (R$)</label><input type="number" step="0.01" name="selo_preco[]" value="0" class="cv-admin-input"></div><div class="cv-admin-field"><label>Tipo</label><select name="selo_tipo[]" class="cv-admin-input"><option value="verificado">Verificado</option><option value="destaque_home">Destaque Home</option><option value="selo_premium">Selo Premium</option><option value="banner_patrocinado">Banner Patrocinado</option></select></div></div><div class="cv-admin-field"><label>Descricao</label><textarea name="selo_descricao[]" rows="2" class="cv-admin-input cv-admin-textarea"></textarea></div><div class="cv-admin-field"><label>Beneficios (um por linha)</label><textarea name="selo_beneficios[]" rows="3" class="cv-admin-input cv-admin-textarea"></textarea></div></div>';document.getElementById('cv-admin-selos-list').insertAdjacentHTML('beforeend',h);}
+    </script>
+    <?php return ob_get_clean();
+});
+
+/* =====================================================
    VITRINE
 ===================================================== */
 add_shortcode('classificados_vitrine', function() {
@@ -1084,6 +1298,45 @@ add_action('wp_footer', function() { ?>
 .cv-alert{padding:12px 16px;border-radius:8px;margin-bottom:16px;font-size:14px}.cv-alert-success{background:#dcfce7;color:#166534;border:1px solid #86efac}.cv-alert-error{background:#fef2f2;color:#991b1b;border:1px solid #fca5a5}
 @media(max-width:768px){.cv-desktop-view{display:none}.cv-mobile-view{display:block}.cv-grid-4col{grid-template-columns:repeat(2,1fr)}.cv-planos-grid{grid-template-columns:1fr}.cv-row-2,.cv-row-3{grid-template-columns:1fr}.cv-checkout-steps{transform:scale(.85)}.cv-form-actions{flex-direction:column}.cv-btn-large{font-size:16px;padding:16px 24px}}
 @media(max-width:480px){.cv-grid-4col{grid-template-columns:1fr}}
+.cv-admin-wrapper{max-width:900px;margin:0 auto;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+.cv-admin-header{text-align:center;margin-bottom:30px;padding:30px;background:linear-gradient(135deg,#1e293b,#334155);border-radius:16px;color:white}
+.cv-admin-logo{max-width:80px;height:auto;margin-bottom:10px}
+.cv-admin-title{font-size:22px;font-weight:700;margin:0 0 6px}
+.cv-admin-subtitle{font-size:14px;opacity:.8;margin:0}
+.cv-admin-tabs{display:flex;gap:4px;margin-bottom:24px;background:#f1f5f9;padding:4px;border-radius:10px;flex-wrap:wrap}
+.cv-admin-tab{padding:10px 18px;border-radius:8px;text-decoration:none;color:#475569;font-weight:600;font-size:13px;transition:all .2s;text-align:center;flex:1}
+.cv-admin-tab.active{background:white;color:#1e293b;box-shadow:0 2px 4px rgba(0,0,0,.08)}
+.cv-admin-tab:hover{color:#1e293b}
+.cv-admin-section{margin-bottom:30px}
+.cv-admin-section-title{font-size:18px;font-weight:700;color:#1e293b;margin:0 0 20px;padding-bottom:12px;border-bottom:2px solid #e2e8f0}
+.cv-admin-card{background:white;border:1px solid #e2e8f0;border-radius:12px;padding:24px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.cv-admin-card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+.cv-admin-card-title{font-size:16px;font-weight:700;color:#1e293b;margin:0 0 16px}
+.cv-admin-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}
+.cv-admin-field{margin-bottom:12px}
+.cv-admin-field label{display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:4px;text-transform:uppercase;letter-spacing:.3px}
+.cv-admin-field-full{grid-column:1/-1}
+.cv-admin-input{width:100%;padding:10px 14px;border:2px solid #e2e8f0;border-radius:8px;font-size:14px;transition:border-color .2s;box-sizing:border-box;background:white}
+.cv-admin-input:focus{outline:none;border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.1)}
+.cv-admin-textarea{min-height:60px;resize:vertical;font-family:inherit}
+.cv-admin-hint{font-size:12px;color:#64748b;margin-top:4px;display:block}
+.cv-admin-btn{display:inline-block;padding:12px 24px;border-radius:8px;font-weight:700;font-size:14px;cursor:pointer;border:none;transition:all .2s;text-decoration:none;margin-top:12px}
+.cv-admin-btn-primary{background:#2563eb;color:white}.cv-admin-btn-primary:hover{background:#1d4ed8}
+.cv-admin-btn-secondary{background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}.cv-admin-btn-secondary:hover{background:#e2e8f0}
+.cv-admin-btn-remove{background:none;border:1px solid #fca5a5;color:#ef4444;padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600}.cv-admin-btn-remove:hover{background:#fef2f2}
+.cv-admin-msg{padding:14px 18px;border-radius:8px;margin-bottom:20px;font-size:14px;font-weight:500}
+.cv-admin-msg-success{background:#dcfce7;color:#166534;border:1px solid #86efac}
+.cv-admin-msg-error{background:#fef2f2;color:#991b1b;border:1px solid #fca5a5}
+.cv-admin-table-wrap{overflow-x:auto;border-radius:12px;border:1px solid #e2e8f0}
+.cv-admin-table{width:100%;border-collapse:collapse;font-size:13px}
+.cv-admin-table thead{background:#f8fafc}.cv-admin-table th{padding:12px 14px;text-align:left;font-weight:600;color:#475569;font-size:11px;text-transform:uppercase;letter-spacing:.3px;border-bottom:2px solid #e2e8f0}
+.cv-admin-table td{padding:10px 14px;border-bottom:1px solid #f1f5f9}
+.cv-admin-table tbody tr:hover{background:#f8fafc}
+.cv-admin-code{font-size:11px;background:#f1f5f9;padding:3px 6px;border-radius:4px;font-family:monospace}
+.cv-admin-status{display:inline-block;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:700;color:white}
+.cv-admin-checkboxes{display:flex;flex-wrap:wrap;gap:12px}
+.cv-admin-checkbox-label{display:flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
+@media(max-width:768px){.cv-admin-form-grid{grid-template-columns:1fr}.cv-admin-tabs{flex-direction:column}.cv-admin-table{font-size:11px}}
 </style>
 <?php });
 
