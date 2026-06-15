@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Gerenciador de Banners Publicitários Pro
  * Description: Sistema completo de banners com sliders responsivos, setas de navegação, pause on hover, agendamento de datas, anúncios institucionais, métricas, exclusão de vagas e relatórios PNG.
- * Version: 2.5
+ * Version: 2.8
  * Author: Developer Pro
  */
 
@@ -103,7 +103,47 @@ function wp_banner_manager_get_data() {
 }
 
 // ============================================================
-// 3. Roteamento de Salvar Dados / Resetar / Excluir / Rastrear / Baixar Relatório
+// 3. Limpar caches de página (compatível com plugins populares)
+// ============================================================
+function wp_banner_manager_flush_page_cache() {
+    wp_cache_flush();
+
+    // WP Rocket
+    if ( function_exists('rocket_clean_domain') ) {
+        rocket_clean_domain();
+    }
+
+    // LiteSpeed Cache
+    if ( class_exists('LiteSpeed_Cache_API') ) {
+        do_action('litespeed_purge_all');
+    }
+
+    // WP Super Cache
+    if ( function_exists('wp_cache_clear_cache') ) {
+        wp_cache_clear_cache();
+    }
+
+    // W3 Total Cache
+    if ( function_exists('w3tc_flush_all') ) {
+        w3tc_flush_all();
+    }
+
+    // Autoptimize
+    if ( class_exists('autoptimizeCache') ) {
+        autoptimizeCache::clearall();
+    }
+
+    // Cloudflare (via WP plugin)
+    if ( class_exists('CF\\WordPress\\Hooks') ) {
+        do_action('cloudflare_purge_everything');
+    }
+
+    // Generic: muitos plugins escutam esse hook
+    do_action('wp_banner_manager_cache_flushed');
+}
+
+// ============================================================
+// 4. Roteamento de Salvar Dados / Resetar / Excluir / Rastrear / Baixar Relatório
 // ============================================================
 add_action('admin_init', 'wp_banner_manager_admin_actions');
 function wp_banner_manager_admin_actions() {
@@ -153,7 +193,10 @@ function wp_banner_manager_admin_actions() {
 
         wp_cache_delete('wp_banner_manager_ads', 'options');
         update_option('wp_banner_manager_ads', $data);
-        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&settings-updated=true'));
+        wp_banner_manager_flush_page_cache();
+
+        $active_tab = sanitize_text_field($_POST['wp_banner_manager_active_tab'] ?? 'horizontal-tab');
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&settings-updated=true&tab=' . urlencode($active_tab)));
         exit;
     }
 
@@ -173,8 +216,10 @@ function wp_banner_manager_admin_actions() {
             $data[$position]['banners'][$index]['clicks'] = 0;
             wp_cache_delete('wp_banner_manager_ads', 'options');
             update_option('wp_banner_manager_ads', $data);
+            wp_banner_manager_flush_page_cache();
         }
-        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&stats-reset=true'));
+        $tab = in_array($position, ['lateral_1','lateral_2','lateral_3','lateral_4']) ? 'lateral-tab' : 'horizontal-tab';
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&stats-reset=true&tab=' . $tab));
         exit;
     }
 
@@ -193,8 +238,10 @@ function wp_banner_manager_admin_actions() {
             $data[$position]['banners'][$index] = wp_banner_manager_default_banner();
             wp_cache_delete('wp_banner_manager_ads', 'options');
             update_option('wp_banner_manager_ads', $data);
+            wp_banner_manager_flush_page_cache();
         }
-        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&ad-deleted=true'));
+        $tab = in_array($position, ['lateral_1','lateral_2','lateral_3','lateral_4']) ? 'lateral-tab' : 'horizontal-tab';
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&ad-deleted=true&tab=' . $tab));
         exit;
     }
 }
@@ -625,6 +672,7 @@ function wp_banner_manager_admin_page() {
 
         <form method="post" action="">
             <?php wp_nonce_field('wp_banner_manager_save_action', 'wp_banner_manager_nonce'); ?>
+            <input type="hidden" name="wp_banner_manager_active_tab" id="wp_banner_manager_active_tab" value="horizontal-tab">
 
             <div id="horizontal-tab" class="wp-bm-tab-content active">
                 <?php 
@@ -687,7 +735,28 @@ function wp_banner_manager_admin_page() {
             document.querySelectorAll('.wp-bm-tab-btn').forEach(el => el.classList.remove('active'));
             document.getElementById(tabId).classList.add('active');
             event.currentTarget.classList.add('active');
+            var hiddenField = document.getElementById('wp_banner_manager_active_tab');
+            if (hiddenField) hiddenField.value = tabId;
         }
+
+        // Restaurar aba ativa via parametro ?tab= na URL
+        (function() {
+            var params = new URLSearchParams(window.location.search);
+            var tab = params.get('tab');
+            if (tab && document.getElementById(tab)) {
+                document.querySelectorAll('.wp-bm-tab-content').forEach(function(el) { el.classList.remove('active'); });
+                document.querySelectorAll('.wp-bm-tab-btn').forEach(function(el) { el.classList.remove('active'); });
+                document.getElementById(tab).classList.add('active');
+                var btns = document.querySelectorAll('.wp-bm-tab-btn');
+                for (var i = 0; i < btns.length; i++) {
+                    if (btns[i].getAttribute('onclick') && btns[i].getAttribute('onclick').indexOf(tab) !== -1) {
+                        btns[i].classList.add('active');
+                    }
+                }
+                var hiddenField = document.getElementById('wp_banner_manager_active_tab');
+                if (hiddenField) hiddenField.value = tab;
+            }
+        })();
 
         function wpBmCopyToClipboard(text) {
             navigator.clipboard.writeText(text).then(function() {
@@ -865,7 +934,7 @@ function wp_banner_manager_render_position_card($key, $pos, $data) {
 }
 
 // ============================================================
-// 10. Shortcode Principal para exibição dos Banners
+// 10. Shortcode (renderiza placeholder, JS carrega via REST API)
 // ============================================================
 add_shortcode('wp_banner', 'wp_banner_manager_shortcode');
 function wp_banner_manager_shortcode($atts) {
@@ -879,9 +948,52 @@ function wp_banner_manager_shortcode($atts) {
     $positions = wp_banner_manager_get_positions();
     if ( ! isset($positions[$position]) ) return '';
 
+    $data = wp_banner_manager_get_data();
+    $width  = intval($data[$position]['width']);
+    $height = intval($data[$position]['height']);
+
+    wp_banner_manager_enqueue_slider_assets();
+
+    // Apenas um placeholder — o JS preenche com conteúdo fresco via REST API
+    $output  = '<div class="wp-banner-placeholder" ';
+    $output .= 'data-position="' . esc_attr($position) . '" ';
+    $output .= 'style="max-width:' . esc_attr($width) . 'px; aspect-ratio:' . esc_attr($width) . '/' . esc_attr($height) . ';">';
+    $output .= '</div>';
+
+    return $output;
+}
+
+// ============================================================
+// 10b. REST API endpoint para renderizar banners (nunca cacheado)
+// ============================================================
+add_action('rest_api_init', 'wp_banner_manager_register_rest_routes');
+function wp_banner_manager_register_rest_routes() {
+    register_rest_route('wp-banner-manager/v1', '/render/(?P<position>[a-z0-9_]+)', [
+        'methods'             => 'GET',
+        'callback'            => 'wp_banner_manager_rest_render',
+        'permission_callback' => '__return_true',
+        'args' => [
+            'position' => [
+                'required'          => true,
+                'sanitize_callback' => 'sanitize_text_field',
+            ],
+        ],
+    ]);
+}
+
+function wp_banner_manager_rest_render($request) {
+    $position = $request->get_param('position');
+    $positions = wp_banner_manager_get_positions();
+
+    if ( ! isset($positions[$position]) ) {
+        return new WP_REST_Response(['html' => ''], 404);
+    }
+
     wp_cache_delete('wp_banner_manager_ads', 'options');
     $data = wp_banner_manager_get_data();
-    if ( ! isset($data[$position]) ) return '';
+    if ( ! isset($data[$position]) ) {
+        return new WP_REST_Response(['html' => ''], 200);
+    }
 
     $width  = intval($data[$position]['width']);
     $height = intval($data[$position]['height']);
@@ -895,106 +1007,81 @@ function wp_banner_manager_shortcode($atts) {
             continue;
         }
 
-        // Institucional: sempre ativo
         if ( $banner['is_institutional'] ) {
-            $active_banners[] = [
-                'index' => $index,
-                'data'  => $banner
-            ];
+            $active_banners[] = ['index' => $index, 'data' => $banner];
             continue;
         }
 
         $start = !empty($banner['start_date']) ? strtotime($banner['start_date']) : false;
         $end   = !empty($banner['end_date'])   ? strtotime($banner['end_date'])   : false;
 
-        // Se ambas as datas estão preenchidas, verifica o período
         if ( $start && $end ) {
             if ( $now >= $start && $now <= $end ) {
-                $active_banners[] = [
-                    'index' => $index,
-                    'data'  => $banner
-                ];
+                $active_banners[] = ['index' => $index, 'data' => $banner];
             }
         } elseif ( $start && ! $end ) {
-            // Só data de início: considera ativo a partir da data de início
             if ( $now >= $start ) {
-                $active_banners[] = [
-                    'index' => $index,
-                    'data'  => $banner
-                ];
+                $active_banners[] = ['index' => $index, 'data' => $banner];
             }
         } elseif ( ! $start && $end ) {
-            // Só data de fim: considera ativo até a data de fim
             if ( $now <= $end ) {
-                $active_banners[] = [
-                    'index' => $index,
-                    'data'  => $banner
-                ];
+                $active_banners[] = ['index' => $index, 'data' => $banner];
             }
         } else {
-            // NENHUMA data configurada: mostra o banner (comportamento esperado)
-            $active_banners[] = [
-                'index' => $index,
-                'data'  => $banner
-            ];
+            $active_banners[] = ['index' => $index, 'data' => $banner];
         }
     }
 
     if ( empty($active_banners) ) {
-        return '';
+        return new WP_REST_Response(['html' => ''], 200);
     }
 
     // Incrementa visualizações
-    $data_updated = false;
     foreach ($active_banners as $item) {
         $data[$position]['banners'][$item['index']]['views']++;
-        $data_updated = true;
     }
-    if ($data_updated) {
-        wp_cache_delete('wp_banner_manager_ads', 'options');
-        update_option('wp_banner_manager_ads', $data);
-    }
-
-    $assets = wp_banner_manager_get_frontend_assets();
+    wp_cache_delete('wp_banner_manager_ads', 'options');
+    update_option('wp_banner_manager_ads', $data);
 
     $slider_id = 'wp-bm-slider-' . esc_attr($position) . '-' . rand(100, 999);
-    $output = $assets;
-    
-    $output .= '<div id="' . $slider_id . '" class="wp-banner-slider-container" style="max-width:' . esc_attr($width) . 'px; aspect-ratio:' . esc_attr($width) . '/' . esc_attr($height) . ';">';
-    $output .= '<div class="wp-banner-slider-wrapper">';
+    $html  = '<div id="' . $slider_id . '" class="wp-banner-slider-container" style="max-width:' . esc_attr($width) . 'px; aspect-ratio:' . esc_attr($width) . '/' . esc_attr($height) . ';">';
+    $html .= '<div class="wp-banner-slider-wrapper">';
 
     foreach ($active_banners as $item) {
         $banner = $item['data'];
         $click_url = add_query_arg('wp_banner_click', $position . '||' . $item['index'], home_url('/'));
-        
-        $output .= '<div class="wp-banner-slide">';
+
+        $html .= '<div class="wp-banner-slide">';
         if ( ! empty($banner['link']) ) {
-            $output .= '<a href="' . esc_url($click_url) . '" target="_blank" rel="nofollow">';
+            $html .= '<a href="' . esc_url($click_url) . '" target="_blank" rel="nofollow">';
         }
-        $output .= '<img src="' . esc_url($banner['image_url']) . '" alt="' . esc_attr($banner['client_name']) . '" loading="lazy">';
+        $html .= '<img src="' . esc_url($banner['image_url']) . '" alt="' . esc_attr($banner['client_name']) . '" loading="lazy">';
         if ( ! empty($banner['link']) ) {
-            $output .= '</a>';
+            $html .= '</a>';
         }
-        $output .= '</div>';
+        $html .= '</div>';
     }
 
-    $output .= '</div>';
-    $output .= '</div>';
+    $html .= '</div>';
+    $html .= '</div>';
 
-    return $output;
+    $response = new WP_REST_Response(['html' => $html], 200);
+    $response->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    $response->header('Pragma', 'no-cache');
+    return $response;
 }
 
 // ============================================================
-// 11. Assets embutidos (CSS + JS do slider)
+// 11. Assets do slider (CSS via wp_enqueue, JS via wp_footer)
 // ============================================================
-function wp_banner_manager_get_frontend_assets() {
-    static $assets_printed = false;
-    if ( $assets_printed ) return '';
-    $assets_printed = true;
-
-    ob_start();
-    ?>
-    <style>
+add_action('wp_enqueue_scripts', 'wp_banner_manager_register_assets');
+function wp_banner_manager_register_assets() {
+    wp_register_style('wp-banner-manager-slider', false, [], '2.8');
+    wp_add_inline_style('wp-banner-manager-slider', '
+        .wp-banner-placeholder {
+            width: 100%;
+            margin: 15px auto;
+        }
         .wp-banner-slider-container {
             position: relative;
             overflow: hidden;
@@ -1055,77 +1142,136 @@ function wp_banner_manager_get_frontend_assets() {
         .wp-banner-next {
             right: 10px;
         }
-    </style>
+    ');
+}
+
+function wp_banner_manager_enqueue_slider_assets() {
+    wp_enqueue_style('wp-banner-manager-slider');
+    if ( ! has_action('wp_footer', 'wp_banner_manager_print_slider_js') ) {
+        add_action('wp_footer', 'wp_banner_manager_print_slider_js');
+    }
+}
+
+function wp_banner_manager_print_slider_js() {
+    $rest_url = esc_url_raw(rest_url('wp-banner-manager/v1/render/'));
+    ?>
     <script>
-        document.addEventListener("DOMContentLoaded", function() {
-            const sliders = document.querySelectorAll('.wp-banner-slider-container');
-            sliders.forEach(slider => {
-                const wrapper = slider.querySelector('.wp-banner-slider-wrapper');
-                const slides = slider.querySelectorAll('.wp-banner-slide');
-                if (slides.length <= 1) return;
-                
-                const prevBtn = document.createElement('button');
-                prevBtn.className = 'wp-banner-arrow wp-banner-prev';
-                prevBtn.innerHTML = '&#10094;';
-                prevBtn.type = 'button';
+    (function() {
+        var WP_BANNER_REST = '<?php echo $rest_url; ?>';
 
-                const nextBtn = document.createElement('button');
-                nextBtn.className = 'wp-banner-arrow wp-banner-next';
-                nextBtn.innerHTML = '&#10095;';
-                nextBtn.type = 'button';
+        function wpBannerSliderInit() {
+            var sliders = document.querySelectorAll('.wp-banner-slider-container');
+            for (var s = 0; s < sliders.length; s++) {
+                (function(slider) {
+                    if (slider.dataset.wpBannerInit) return;
+                    slider.dataset.wpBannerInit = '1';
 
-                slider.appendChild(prevBtn);
-                slider.appendChild(nextBtn);
+                    var wrapper = slider.querySelector('.wp-banner-slider-wrapper');
+                    var slides = slider.querySelectorAll('.wp-banner-slide');
+                    if (slides.length <= 1) return;
 
-                let currentIndex = 0;
-                let slideInterval = null;
-                const intervalTime = 5000;
+                    var prevBtn = document.createElement('button');
+                    prevBtn.className = 'wp-banner-arrow wp-banner-prev';
+                    prevBtn.innerHTML = '&#10094;';
+                    prevBtn.type = 'button';
 
-                function showSlide(index) {
-                    if (index >= slides.length) {
-                        currentIndex = 0;
-                    } else if (index < 0) {
-                        currentIndex = slides.length - 1;
-                    } else {
-                        currentIndex = index;
+                    var nextBtn = document.createElement('button');
+                    nextBtn.className = 'wp-banner-arrow wp-banner-next';
+                    nextBtn.innerHTML = '&#10095;';
+                    nextBtn.type = 'button';
+
+                    slider.appendChild(prevBtn);
+                    slider.appendChild(nextBtn);
+
+                    var currentIndex = 0;
+                    var slideInterval = null;
+                    var intervalTime = 5000;
+
+                    function showSlide(index) {
+                        if (index >= slides.length) {
+                            currentIndex = 0;
+                        } else if (index < 0) {
+                            currentIndex = slides.length - 1;
+                        } else {
+                            currentIndex = index;
+                        }
+                        wrapper.style.transform = 'translateX(-' + (currentIndex * 100) + '%)';
                     }
-                    wrapper.style.transform = `translateX(-${currentIndex * 100}%)`;
-                }
 
-                function startTimer() {
-                    if (!slideInterval) {
-                        slideInterval = setInterval(() => {
-                            showSlide(currentIndex + 1);
-                        }, intervalTime);
+                    function startTimer() {
+                        if (!slideInterval) {
+                            slideInterval = setInterval(function() {
+                                showSlide(currentIndex + 1);
+                            }, intervalTime);
+                        }
                     }
-                }
 
-                function stopTimer() {
-                    if (slideInterval) {
-                        clearInterval(slideInterval);
-                        slideInterval = null;
+                    function stopTimer() {
+                        if (slideInterval) {
+                            clearInterval(slideInterval);
+                            slideInterval = null;
+                        }
                     }
-                }
 
-                startTimer();
+                    startTimer();
 
-                slider.addEventListener('mouseenter', stopTimer);
-                slider.addEventListener('mouseleave', startTimer);
+                    slider.addEventListener('mouseenter', stopTimer);
+                    slider.addEventListener('mouseleave', startTimer);
 
-                prevBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    showSlide(currentIndex - 1);
-                });
+                    prevBtn.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        showSlide(currentIndex - 1);
+                    });
 
-                nextBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    showSlide(currentIndex + 1);
-                });
-            });
-        });
+                    nextBtn.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        showSlide(currentIndex + 1);
+                    });
+                })(sliders[s]);
+            }
+        }
+
+        function wpBannerLoadFromAPI() {
+            var placeholders = document.querySelectorAll('.wp-banner-placeholder');
+            for (var p = 0; p < placeholders.length; p++) {
+                (function(el) {
+                    var position = el.getAttribute('data-position');
+                    if (!position) return;
+
+                    var url = WP_BANNER_REST + encodeURIComponent(position) + '?_=' + Date.now();
+
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('GET', url, true);
+                    xhr.onreadystatechange = function() {
+                        if (xhr.readyState === 4 && xhr.status === 200) {
+                            try {
+                                var resp = JSON.parse(xhr.responseText);
+                                if (resp.html) {
+                                    el.innerHTML = resp.html;
+                                    wpBannerSliderInit();
+                                }
+                            } catch(e) {}
+                        }
+                    };
+                    xhr.send();
+                })(placeholders[p]);
+            }
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', wpBannerLoadFromAPI);
+        } else {
+            wpBannerLoadFromAPI();
+        }
+    })();
     </script>
     <?php
-    return ob_get_clean();
+}
+
+// Compatibilidade: função legada retorna vazio (assets agora via hooks)
+function wp_banner_manager_get_frontend_assets() {
+    wp_banner_manager_enqueue_slider_assets();
+    return '';
 }
