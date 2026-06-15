@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Gerenciador de Banners Publicitários Pro
  * Description: Sistema completo de banners com sliders responsivos, setas de navegação, pause on hover, agendamento de datas, anúncios institucionais, métricas, exclusão de vagas e relatórios PNG.
- * Version: 2.6
+ * Version: 2.7
  * Author: Developer Pro
  */
 
@@ -103,7 +103,47 @@ function wp_banner_manager_get_data() {
 }
 
 // ============================================================
-// 3. Roteamento de Salvar Dados / Resetar / Excluir / Rastrear / Baixar Relatório
+// 3. Limpar caches de página (compatível com plugins populares)
+// ============================================================
+function wp_banner_manager_flush_page_cache() {
+    wp_cache_flush();
+
+    // WP Rocket
+    if ( function_exists('rocket_clean_domain') ) {
+        rocket_clean_domain();
+    }
+
+    // LiteSpeed Cache
+    if ( class_exists('LiteSpeed_Cache_API') ) {
+        do_action('litespeed_purge_all');
+    }
+
+    // WP Super Cache
+    if ( function_exists('wp_cache_clear_cache') ) {
+        wp_cache_clear_cache();
+    }
+
+    // W3 Total Cache
+    if ( function_exists('w3tc_flush_all') ) {
+        w3tc_flush_all();
+    }
+
+    // Autoptimize
+    if ( class_exists('autoptimizeCache') ) {
+        autoptimizeCache::clearall();
+    }
+
+    // Cloudflare (via WP plugin)
+    if ( class_exists('CF\\WordPress\\Hooks') ) {
+        do_action('cloudflare_purge_everything');
+    }
+
+    // Generic: muitos plugins escutam esse hook
+    do_action('wp_banner_manager_cache_flushed');
+}
+
+// ============================================================
+// 4. Roteamento de Salvar Dados / Resetar / Excluir / Rastrear / Baixar Relatório
 // ============================================================
 add_action('admin_init', 'wp_banner_manager_admin_actions');
 function wp_banner_manager_admin_actions() {
@@ -153,7 +193,10 @@ function wp_banner_manager_admin_actions() {
 
         wp_cache_delete('wp_banner_manager_ads', 'options');
         update_option('wp_banner_manager_ads', $data);
-        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&settings-updated=true'));
+        wp_banner_manager_flush_page_cache();
+
+        $active_tab = sanitize_text_field($_POST['wp_banner_manager_active_tab'] ?? 'horizontal-tab');
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&settings-updated=true&tab=' . urlencode($active_tab)));
         exit;
     }
 
@@ -173,8 +216,10 @@ function wp_banner_manager_admin_actions() {
             $data[$position]['banners'][$index]['clicks'] = 0;
             wp_cache_delete('wp_banner_manager_ads', 'options');
             update_option('wp_banner_manager_ads', $data);
+            wp_banner_manager_flush_page_cache();
         }
-        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&stats-reset=true'));
+        $tab = in_array($position, ['lateral_1','lateral_2','lateral_3','lateral_4']) ? 'lateral-tab' : 'horizontal-tab';
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&stats-reset=true&tab=' . $tab));
         exit;
     }
 
@@ -193,8 +238,10 @@ function wp_banner_manager_admin_actions() {
             $data[$position]['banners'][$index] = wp_banner_manager_default_banner();
             wp_cache_delete('wp_banner_manager_ads', 'options');
             update_option('wp_banner_manager_ads', $data);
+            wp_banner_manager_flush_page_cache();
         }
-        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&ad-deleted=true'));
+        $tab = in_array($position, ['lateral_1','lateral_2','lateral_3','lateral_4']) ? 'lateral-tab' : 'horizontal-tab';
+        wp_safe_redirect(admin_url('admin.php?page=wp-banner-manager&ad-deleted=true&tab=' . $tab));
         exit;
     }
 }
@@ -625,6 +672,7 @@ function wp_banner_manager_admin_page() {
 
         <form method="post" action="">
             <?php wp_nonce_field('wp_banner_manager_save_action', 'wp_banner_manager_nonce'); ?>
+            <input type="hidden" name="wp_banner_manager_active_tab" id="wp_banner_manager_active_tab" value="horizontal-tab">
 
             <div id="horizontal-tab" class="wp-bm-tab-content active">
                 <?php 
@@ -687,7 +735,28 @@ function wp_banner_manager_admin_page() {
             document.querySelectorAll('.wp-bm-tab-btn').forEach(el => el.classList.remove('active'));
             document.getElementById(tabId).classList.add('active');
             event.currentTarget.classList.add('active');
+            var hiddenField = document.getElementById('wp_banner_manager_active_tab');
+            if (hiddenField) hiddenField.value = tabId;
         }
+
+        // Restaurar aba ativa via parametro ?tab= na URL
+        (function() {
+            var params = new URLSearchParams(window.location.search);
+            var tab = params.get('tab');
+            if (tab && document.getElementById(tab)) {
+                document.querySelectorAll('.wp-bm-tab-content').forEach(function(el) { el.classList.remove('active'); });
+                document.querySelectorAll('.wp-bm-tab-btn').forEach(function(el) { el.classList.remove('active'); });
+                document.getElementById(tab).classList.add('active');
+                var btns = document.querySelectorAll('.wp-bm-tab-btn');
+                for (var i = 0; i < btns.length; i++) {
+                    if (btns[i].getAttribute('onclick') && btns[i].getAttribute('onclick').indexOf(tab) !== -1) {
+                        btns[i].classList.add('active');
+                    }
+                }
+                var hiddenField = document.getElementById('wp_banner_manager_active_tab');
+                if (hiddenField) hiddenField.value = tab;
+            }
+        })();
 
         function wpBmCopyToClipboard(text) {
             navigator.clipboard.writeText(text).then(function() {
