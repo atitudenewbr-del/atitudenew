@@ -220,36 +220,64 @@ add_action('init', function() {
 /* =====================================================
   ATUALIZAR PRODUTOS QUANDO PLANOS MUDAREM
 ===================================================== */
-add_action('updated_option', function($option_name) {
-  if ($option_name !== 'cv_planos' || !class_exists('WooCommerce')) return;
-  $planos = cv_get_planos();
+function cv_sync_planos_para_woo() {
+  if (!class_exists('WooCommerce')) return;
+  $planos = get_option('cv_planos');
+  if (!is_array($planos)) return;
   foreach ($planos as $plano_id => $plano_data) {
     $product_id = get_option('cv_product_' . $plano_id);
     if ($product_id && get_post($product_id)) {
       $product = wc_get_product($product_id);
+      if (!$product) continue;
       $product->set_name($plano_data['nome']);
       $product->set_regular_price($plano_data['preco']);
       $product->set_description('Anúncio classificado válido por ' . $plano_data['duracao']);
+      remove_action('save_post_product', 'cv_sync_woo_para_admin', 10);
       $product->save();
+      add_action('save_post_product', 'cv_sync_woo_para_admin', 10, 3);
       update_post_meta($product_id, '_cv_plano_duracao', $plano_data['duracao']);
+    } else {
+      $product = new WC_Product_Simple();
+      $product->set_name($plano_data['nome']);
+      $product->set_regular_price($plano_data['preco']);
+      $product->set_description('Anúncio classificado válido por ' . $plano_data['duracao']);
+      $product->set_virtual(true);
+      $product->set_sold_individually(true);
+      $product->set_catalog_visibility('hidden');
+      $new_id = $product->save();
+      update_option('cv_product_' . $plano_id, $new_id);
+      update_post_meta($new_id, '_cv_plano_id', $plano_id);
+      update_post_meta($new_id, '_cv_plano_duracao', $plano_data['duracao']);
     }
   }
+}
+add_action('updated_option', function($option_name) {
+  if ($option_name !== 'cv_planos') return;
+  cv_sync_planos_para_woo();
+}, 10, 1);
+add_action('added_option', function($option_name) {
+  if ($option_name !== 'cv_planos') return;
+  cv_sync_planos_para_woo();
 }, 10, 1);
 
 /* =====================================================
   ATUALIZAR PRODUTOS QUANDO SELOS MUDAREM
 ===================================================== */
-add_action('updated_option', function($option_name) {
-  if ($option_name !== 'cv_selos' || !class_exists('WooCommerce')) return;
-  $selos = cv_get_selos();
+function cv_sync_selos_para_woo() {
+  if (!class_exists('WooCommerce')) return;
+  $selos = get_option('cv_selos');
+  if (!is_array($selos)) return;
   foreach ($selos as $selo_id => $selo_data) {
     $product_id = get_option('cv_product_selo_' . $selo_id);
     if ($product_id && get_post($product_id)) {
       $product = wc_get_product($product_id);
+      if (!$product) continue;
       $product->set_name('Selo: ' . $selo_data['nome']);
       $product->set_regular_price($selo_data['preco']);
       $product->set_description('Selo ' . $selo_data['nome'] . ' válido por ' . $selo_data['duracao']);
+      remove_action('save_post_product', 'cv_sync_woo_para_admin', 10);
       $product->save();
+      add_action('save_post_product', 'cv_sync_woo_para_admin', 10, 3);
       update_post_meta($product_id, '_cv_selo_duracao', $selo_data['duracao']);
       update_post_meta($product_id, '_cv_selo_tipo', $selo_data['tipo']);
     } else {
@@ -267,6 +295,14 @@ add_action('updated_option', function($option_name) {
       update_post_meta($new_id, '_cv_selo_tipo', $selo_data['tipo']);
     }
   }
+}
+add_action('updated_option', function($option_name) {
+  if ($option_name !== 'cv_selos') return;
+  cv_sync_selos_para_woo();
+}, 10, 1);
+add_action('added_option', function($option_name) {
+  if ($option_name !== 'cv_selos') return;
+  cv_sync_selos_para_woo();
 }, 10, 1);
 
 /* =====================================================
@@ -331,18 +367,19 @@ add_action('woocommerce_process_product_meta', function($post_id) {
 });
 
 /* =====================================================
-  SYNC WOO -> ADMIN: PLANOS
+  SYNC WOO -> ADMIN: PLANOS E SELOS
 ===================================================== */
-add_action('save_post_product', function($post_id, $post, $update) {
+function cv_sync_woo_para_admin($post_id, $post, $update) {
   if (wp_is_post_revision($post_id) || wp_is_post_autosave($post_id) || !class_exists('WooCommerce')) return;
+  if (defined('CV_SYNCING_FROM_ADMIN') && CV_SYNCING_FROM_ADMIN) return;
 
   $plano_id = get_post_meta($post_id, '_cv_plano_id', true);
   if ($plano_id) {
     $product = wc_get_product($post_id);
     if (!$product) return;
 
-    $planos = cv_get_planos();
-    if (!isset($planos[$plano_id])) return;
+    $planos = get_option('cv_planos');
+    if (!is_array($planos) || !isset($planos[$plano_id])) return;
 
     $duracao = sanitize_text_field($_POST['_cv_plano_duracao'] ?? '');
     $duracao = $duracao ?: get_post_meta($post_id, '_cv_plano_duracao', true);
@@ -350,10 +387,12 @@ add_action('save_post_product', function($post_id, $post, $update) {
 
     $planos[$plano_id]['nome'] = $product->get_name();
     $planos[$plano_id]['preco'] = floatval($product->get_regular_price());
-    $planos[$plano_id]['valor'] = wc_price($planos[$plano_id]['preco']);
+    $planos[$plano_id]['valor'] = 'R$ ' . number_format($planos[$plano_id]['preco'], 2, ',', '.');
     $planos[$plano_id]['duracao'] = $duracao;
 
+    remove_action('updated_option', 'cv_sync_planos_para_woo_hook', 10);
     update_option('cv_planos', $planos);
+    add_action('updated_option', 'cv_sync_planos_para_woo_hook', 10, 1);
     update_post_meta($post_id, '_cv_plano_duracao', $duracao);
   }
 
@@ -362,8 +401,8 @@ add_action('save_post_product', function($post_id, $post, $update) {
     $product = wc_get_product($post_id);
     if (!$product) return;
 
-    $selos = cv_get_selos();
-    if (!isset($selos[$selo_id])) return;
+    $selos = get_option('cv_selos');
+    if (!is_array($selos) || !isset($selos[$selo_id])) return;
 
     $duracao = sanitize_text_field($_POST['_cv_selo_duracao'] ?? '');
     $duracao = $duracao ?: get_post_meta($post_id, '_cv_selo_duracao', true);
@@ -374,10 +413,13 @@ add_action('save_post_product', function($post_id, $post, $update) {
     $selos[$selo_id]['preco'] = floatval($product->get_regular_price());
     $selos[$selo_id]['duracao'] = $duracao;
 
+    remove_action('updated_option', 'cv_sync_selos_para_woo_hook', 10);
     update_option('cv_selos', $selos);
+    add_action('updated_option', 'cv_sync_selos_para_woo_hook', 10, 1);
     update_post_meta($post_id, '_cv_selo_duracao', $duracao);
   }
-}, 10, 3);
+}
+add_action('save_post_product', 'cv_sync_woo_para_admin', 10, 3);
 
 /* =====================================================
   OTIMIZAÇÃO DE IMAGEM
@@ -942,6 +984,7 @@ add_shortcode('classificados_cadastro', function () {
 
   if (isset($_POST['salvar_anuncio'])) {
     $plano_escolhido = sanitize_text_field($_POST['plano'] ?? 'plano_a');
+    $selos_escolhidos = isset($_POST['selos']) ? array_map('sanitize_text_field', (array)$_POST['selos']) : [];
 
     if (!$mensagem) {
       $dados = [
@@ -975,7 +1018,15 @@ add_shortcode('classificados_cadastro', function () {
         clean_post_cache($post_id);
 
         if (!$is_admin) {
-          wp_redirect(add_query_arg(['anuncio'=>$post_id,'plano'=>$plano_escolhido], remove_query_arg(['editar','success'])));
+          // Salvar selos escolhidos no post meta temporário para o checkout
+          if (!empty($selos_escolhidos)) {
+            update_post_meta($post_id, '_cv_selos_pendentes', $selos_escolhidos);
+          }
+          $redirect_args = ['anuncio'=>$post_id, 'plano'=>$plano_escolhido];
+          if (!empty($selos_escolhidos)) {
+            $redirect_args['selos'] = implode(',', $selos_escolhidos);
+          }
+          wp_redirect(add_query_arg($redirect_args, remove_query_arg(['editar','success'])));
           exit;
         } else {
           wp_redirect(add_query_arg('success','1', remove_query_arg(['editar','success','anuncio','plano'])));
@@ -992,12 +1043,20 @@ add_shortcode('classificados_cadastro', function () {
   $selos  = cv_get_selos();
   $ramos  = cv_ramos();
   $plano_selecionado = $plano ?: 'plano_a';
+  $is_payment_mode = isset($_GET['anuncio']) && isset($_GET['plano']);
 
   ob_start(); ?>
   <div class="cv-container">
     <?php echo $mensagem; ?>
     
-    <form method="post" enctype="multipart/form-data" class="cv-form" id="cv_form_anuncio">
+    <?php if ($is_payment_mode): ?>
+      <div class="cv-alert cv-alert-info" style="text-align:center">
+        <strong>Processando seu anúncio...</strong><br>
+        Confirme o pagamento no modal abaixo para ativar seu anúncio.
+      </div>
+    <?php endif; ?>
+    
+    <form method="post" enctype="multipart/form-data" class="cv-form" id="cv_form_anuncio" <?php if ($is_payment_mode) echo 'style="display:none"'; ?>>
       <h2 style="margin-top:0;text-align:center">
         <?php echo $edit_id ? 'Editar Anúncio' : 'Novo Anúncio'; ?>
       </h2>
@@ -1303,26 +1362,52 @@ add_shortcode('classificados_cadastro', function () {
 
     <?php if (isset($_GET['anuncio']) && isset($_GET['plano'])): ?>
     window.addEventListener('DOMContentLoaded', function() {
-      const planos    = <?php echo json_encode($planos); ?>;
-      const planoData = planos['<?php echo esc_js($_GET['plano']); ?>'];
-      if (planoData) cvShowPaymentModal(<?php echo intval($_GET['anuncio']); ?>, '<?php echo esc_js($_GET['plano']); ?>', planoData);
+      var planos    = <?php echo json_encode($planos); ?>;
+      var planoData = planos['<?php echo esc_js($_GET['plano']); ?>'];
+      var selosFromUrl = '<?php echo esc_js(isset($_GET['selos']) ? sanitize_text_field($_GET['selos']) : ''); ?>';
+      if (planoData) cvShowPaymentModal(<?php echo intval($_GET['anuncio']); ?>, '<?php echo esc_js($_GET['plano']); ?>', planoData, selosFromUrl);
     });
     <?php endif; ?>
   })();
 
-  function cvShowPaymentModal(anuncioId, planoId, planoData) {
+  var cvPendingSelos = [];
+
+  function cvShowPaymentModal(anuncioId, planoId, planoData, selosFromUrl) {
     document.getElementById('cv_modal_plano_nome').textContent = planoData.nome;
     document.getElementById('cv_modal_duracao').textContent = planoData.duracao;
     document.getElementById('cv_modal_valor').textContent = planoData.valor;
     
     var selosTotal = 0;
     var selosList = '';
-    document.querySelectorAll('input[name="selos[]"]:checked').forEach(function(cb) {
-      var preco = parseFloat(cb.getAttribute('data-preco')) || 0;
-      var nome = cb.closest('.cv-selo-option').querySelector('.cv-selo-option-name').textContent;
-      selosTotal += preco;
-      selosList += '<div class="cv-plano-info-item"><span class="cv-plano-info-label">Selo: '+nome+'</span><span class="cv-plano-info-value">R$ '+preco.toFixed(2).replace(".",",")+'</span></div>';
-    });
+    cvPendingSelos = [];
+
+    // Primeiro tentar pegar selos da URL (após redirect)
+    if (selosFromUrl && selosFromUrl.length > 0) {
+      var seloIds = selosFromUrl.split(',');
+      var selosData = <?php echo json_encode(array_map(function($id, $data) { return ['id' => $id, 'nome' => $data['nome'], 'preco' => $data['preco']]; }, array_keys(cv_get_selos()), array_values(cv_get_selos()))); ?>;
+      var selosMap = {};
+      selosData.forEach(function(s){ selosMap[s.id] = s; });
+      
+      seloIds.forEach(function(seloId) {
+        seloId = seloId.trim();
+        if (selosMap[seloId]) {
+          var preco = parseFloat(selosMap[seloId].preco) || 0;
+          selosTotal += preco;
+          selosList += '<div class="cv-plano-info-item"><span class="cv-plano-info-label">Selo: '+selosMap[seloId].nome+'</span><span class="cv-plano-info-value">R$ '+preco.toFixed(2).replace(".",",")+'</span></div>';
+          cvPendingSelos.push(seloId);
+        }
+      });
+    } else {
+      // Pegar selos dos checkboxes (antes do redirect)
+      document.querySelectorAll('input[name="selos[]"]:checked').forEach(function(cb) {
+        var preco = parseFloat(cb.getAttribute('data-preco')) || 0;
+        var nome = cb.closest('.cv-selo-option').querySelector('.cv-selo-option-name').textContent;
+        selosTotal += preco;
+        selosList += '<div class="cv-plano-info-item"><span class="cv-plano-info-label">Selo: '+nome+'</span><span class="cv-plano-info-value">R$ '+preco.toFixed(2).replace(".",",")+'</span></div>';
+        cvPendingSelos.push(cb.value);
+      });
+    }
+
     document.getElementById('cv_modal_selos_list').innerHTML = selosList;
     
     var total = planoData.preco + selosTotal;
@@ -1346,8 +1431,9 @@ add_shortcode('classificados_cadastro', function () {
     fd.append('anuncio_id', anuncioId);
     fd.append('plano_id', planoId);
     
-    document.querySelectorAll('input[name="selos[]"]:checked').forEach(function(cb) {
-      fd.append('selos[]', cb.value);
+    // Usar selos do cvPendingSelos (funciona tanto após redirect quanto antes)
+    cvPendingSelos.forEach(function(seloId) {
+      fd.append('selos[]', seloId);
     });
     
     fetch('<?php echo admin_url('admin-ajax.php'); ?>', {method:'POST', body:fd})
@@ -1783,8 +1869,21 @@ add_shortcode('classificados_admin_planos', function () {
       'plano_c'=>['nome'=>sanitize_text_field($_POST['c_nome'] ?? 'Premium'), 'duracao'=>sanitize_text_field($_POST['c_duracao'] ?? '90 dias'), 'valor'=>sanitize_text_field($_POST['c_valor'] ?? 'R$ 89,90'), 'preco'=>floatval(str_replace(['R$',' ',','],[''  ,'','.'],$_POST['c_preco'] ?? '89,90'))]
     ];
     update_option('cv_planos', $planos);
+    // Forçar sync com WooCommerce imediatamente
+    cv_sync_planos_para_woo();
     wp_cache_flush();
-    $mensagem='<div class="cv-alert cv-alert-success">Planos atualizados!</div>';
+    // Redirecionar para atualizar a página com dados novos
+    wp_redirect(add_query_arg('cv_saved', 'planos', remove_query_arg(['cv_saved'])));
+    exit;
+  }
+
+  if (isset($_GET['cv_saved'])) {
+    $tipo_salvo = sanitize_text_field($_GET['cv_saved']);
+    if ($tipo_salvo === 'planos') {
+      $mensagem = '<div class="cv-alert cv-alert-success">Planos atualizados e sincronizados com WooCommerce!</div>';
+    } elseif ($tipo_salvo === 'selos') {
+      $mensagem = '<div class="cv-alert cv-alert-success">Selos atualizados e sincronizados com WooCommerce!</div>';
+    }
   }
 
   if (isset($_POST['salvar_selos'])) {
@@ -1808,8 +1907,12 @@ add_shortcode('classificados_admin_planos', function () {
     
     if (!empty($selos)) {
       update_option('cv_selos', $selos);
+      // Forçar sync com WooCommerce imediatamente
+      cv_sync_selos_para_woo();
       wp_cache_flush();
-      $mensagem='<div class="cv-alert cv-alert-success">Selos atualizados e sincronizados com WooCommerce!</div>';
+      // Redirecionar para atualizar a página com dados novos
+      wp_redirect(add_query_arg('cv_saved', 'selos', remove_query_arg(['cv_saved'])));
+      exit;
     }
   }
 
